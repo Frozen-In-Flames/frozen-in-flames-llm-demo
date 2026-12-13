@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frozen In Flames LLM: live demo</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, sans-serif; background:#0b0e14; color:#e6e6e6;
+         max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; line-height:1.55; }
+  h1 { font-size: 1.6rem; margin-bottom: 4px; }
+  .sub { color:#9fb3c8; margin-top:0; }
+  textarea { width:100%; box-sizing:border-box; background:#121826; color:#e6e6e6;
+             border:1px solid #2a3550; border-radius:8px; padding:12px; font-size:1rem; }
+  button { background:#e8590c; color:#fff; border:0; border-radius:8px;
+           padding:10px 22px; font-size:1rem; cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  .row { display:flex; gap:16px; align-items:center; flex-wrap:wrap; margin:12px 0; }
+  label { color:#9fb3c8; font-size:.9rem; }
+  #out { white-space:pre-wrap; background:#121826; border:1px solid #2a3550;
+         border-radius:8px; padding:16px; min-height:140px; }
+  #out .prompt { color:#74c0fc; }
+  #stats, #status { color:#9fb3c8; font-size:.9rem; }
+  .examples button { background:#1c2740; padding:6px 12px; font-size:.85rem; }
+  footer { color:#7d8ea3; font-size:.85rem; margin-top:32px; }
+  a { color:#74c0fc; }
+</style>
+</head>
+<body>
+<h1>Frozen In Flames LLM</h1>
+<p class="sub">Owned-architecture language model, own byte-level BPE tokenizer,
+trained only on Aries Drake Hilton's corpus. No third-party base model,
+tokenizer, or weights. This demo runs the v0.1.0 checkpoint entirely in
+your browser (int8-quantized weights, KV-cache inference, nothing sent
+to a server).</p>
+
+<p id="status">Loading weights...</p>
+
+<div class="row examples">
+  <button data-p="The porch light">The porch light</button>
+  <button data-p="Chapter One">Chapter One</button>
+  <button data-p="The cast-iron skillet">The cast-iron skillet</button>
+  <button data-p="A survey asks">A survey asks</button>
+</div>
+
+<textarea id="prompt" rows="3">The porch light</textarea>
+<div class="row">
+  <button id="go" disabled>Generate</button>
+  <label>Tokens <input id="ntok" type="range" min="10" max="160" value="60">
+    <span id="ntokv">60</span></label>
+  <label>Temperature <input id="temp" type="range" min="0.2" max="1.4" step="0.1" value="0.8">
+    <span id="tempv">0.8</span></label>
+</div>
+<div id="out"></div>
+<p id="stats"></p>
+
+<footer>
+17,308,032 parameters, 8,192-token vocabulary, 512-token context.
+Held-out perplexity 30.5 at v0.1.0. This is a small first checkpoint:
+it has learned the surface of the corpus, and coherence is limited.
+It grows as each corrected book lands and the corpus expands.
+Code and proof:
+<a href="https://github.com/Frozen-In-Flames/frozen-in-flames-llm">github.com/Frozen-In-Flames/frozen-in-flames-llm</a>
+</footer>
+
+<script type="module">
+import { Tokenizer, Model, sample } from "./inference.js";
+
+const $ = id => document.getElementById(id);
+let tok, model;
+
+async function load() {
+  const [manifest, bin, tokData] = await Promise.all([
+    fetch("manifest.json").then(r => r.json()),
+    fetch("weights.bin").then(r => r.arrayBuffer()),
+    fetch("tokenizer.json").then(r => r.json()),
+  ]);
+  tok = new Tokenizer(tokData);
+  model = new Model(manifest, bin);
+  $("status").textContent =
+    `Checkpoint loaded: ${(bin.byteLength / 1048576).toFixed(1)} MB int8 weights, ` +
+    `sha256 ${manifest.checkpointSha256.slice(0, 12)}... Inference is local.`;
+  $("go").disabled = false;
+}
+
+document.querySelectorAll(".examples button").forEach(b =>
+  b.onclick = () => { $("prompt").value = b.dataset.p; });
+$("ntok").oninput = e => $("ntokv").textContent = e.target.value;
+$("temp").oninput = e => $("tempv").textContent = e.target.value;
+
+$("go").onclick = async () => {
+  $("go").disabled = true;
+  const prompt = $("prompt").value || "The";
+  const nTok = +$("ntok").value, temp = +$("temp").value;
+  const ids = tok.encode(prompt).slice(-400);
+  model.reset();
+  let logits;
+  const t0 = performance.now();
+  for (const id of ids) logits = model.forward(id);
+  const generated = [];
+  const out = $("out");
+  out.innerHTML = "";
+  const pSpan = document.createElement("span");
+  pSpan.className = "prompt"; pSpan.textContent = prompt;
+  const gSpan = document.createElement("span");
+  out.append(pSpan, gSpan);
+  for (let i = 0; i < nTok; i++) {
+    const next = sample(logits, temp, 40);
+    if (next === tok.endId) break;
+    generated.push(next);
+    gSpan.textContent = tok.decode(generated);
+    logits = model.forward(next);
+    const dt = (performance.now() - t0) / 1000;
+    $("stats").textContent =
+      `${generated.length} tokens, ${(generated.length / dt).toFixed(1)} tokens/sec, ` +
+      `prompt ${ids.length} tokens, all computed in this tab.`;
+    await new Promise(r => requestAnimationFrame(r));
+  }
+  $("go").disabled = false;
+};
+
+load().catch(e => { $("status").textContent = "Load failed: " + e.message; });
+</script>
+</body>
+</html>
